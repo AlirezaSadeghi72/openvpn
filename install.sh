@@ -61,6 +61,10 @@ if [[ -f "$ETC_DIR/install.conf" ]]; then
     . "$ETC_DIR/install.conf"
 fi
 
+# Ignore legacy CURL_CONFIG values saved by older installers. Proxy settings
+# must come only from this run's editable settings block above.
+CURL_CONFIG=""
+
 # Migrate installations created by the upstream default to this maintained fork.
 if [[ "${REPO:-}" == "mahanamini/openvpn" ]]; then
     REPO="$DEFAULT_REPO"
