@@ -27,7 +27,17 @@ ETC_DIR="${ETC_DIR:-/etc/gasslight}"                 # settings, shared secret
 BIN_DIR="${BIN_DIR:-/usr/local/bin}"                 # the "gasslight" command
 SYSTEMD_DIR="${SYSTEMD_DIR:-/etc/systemd/system}"
 OVPN_SERVER_DIR="${OVPN_SERVER_DIR:-/etc/openvpn/server}"
-CURL_CONFIG="${GASSLIGHT_CURL_CONFIG:-/root/.curlrc}"
+
+# Temporary installation proxy. Edit only these values before running.
+# Disabled by default; no system-wide proxy settings are created.
+ENABLE_INSTALL_PROXY=false
+INSTALL_PROXY_TYPE="socks5h"       # socks5h, socks5, http or https
+INSTALL_PROXY_HOST="127.0.0.1"
+INSTALL_PROXY_PORT="6324"
+INSTALL_PROXY_USER="CHANGE_ME"
+INSTALL_PROXY_PASS="CHANGE_ME"
+
+CURL_CONFIG=""
 
 # Precedence: built-in defaults < previous install < environment < command-line flags
 env_panel_port="${PANEL_PORT:-}"
@@ -69,20 +79,57 @@ warn() { printf '%s !!%s  %s\n' "$C_Y" "$C_N" "$*" >&2; }
 die()  { printf '%s error:%s %s\n' "$C_R" "$C_N" "$*" >&2; exit 1; }
 
 curl_with_config() {
+    # -q must be curl's first option: ignore any pre-existing ~/.curlrc.
     if [[ -n "$CURL_CONFIG" && -r "$CURL_CONFIG" ]]; then
-        curl --config "$CURL_CONFIG" "$@"
+        curl -q --config "$CURL_CONFIG" "$@"
     else
-        curl "$@"
+        curl -q "$@"
     fi
 }
 
-validate_curl_config() {
-    [[ -r "$CURL_CONFIG" ]] || return 0
-    local owner mode
-    owner=$(stat -c '%U' "$CURL_CONFIG")
-    mode=$(stat -c '%a' "$CURL_CONFIG")
-    [[ "$owner" == "root" ]] || die "Curl proxy config must be owned by root: $CURL_CONFIG"
-    (( (8#$mode & 077) == 0 )) || die "Curl proxy config must not be accessible by group/others. Run: chmod 600 $CURL_CONFIG"
+setup_install_proxy() {
+    [[ "$ENABLE_INSTALL_PROXY" == "true" ]] || return 0
+    case "$INSTALL_PROXY_TYPE" in
+        socks5h|socks5|http|https) ;;
+        *) die "Unsupported INSTALL_PROXY_TYPE: $INSTALL_PROXY_TYPE" ;;
+    esac
+    [[ "$INSTALL_PROXY_HOST" =~ ^[A-Za-z0-9._:-]+$ ]] || die "Invalid INSTALL_PROXY_HOST."
+    [[ "$INSTALL_PROXY_PORT" =~ ^[0-9]+$ ]] && (( INSTALL_PROXY_PORT >= 1 && INSTALL_PROXY_PORT <= 65535 )) || die "Invalid INSTALL_PROXY_PORT."
+    [[ -n "$INSTALL_PROXY_USER" && "$INSTALL_PROXY_USER" != "CHANGE_ME" ]] || die "Set INSTALL_PROXY_USER in install.sh."
+    [[ -n "$INSTALL_PROXY_PASS" && "$INSTALL_PROXY_PASS" != "CHANGE_ME" ]] || die "Set INSTALL_PROXY_PASS in install.sh."
+    [[ "$INSTALL_PROXY_USER" != *:* ]] || die "INSTALL_PROXY_USER must not contain a colon."
+
+    CURL_CONFIG="$(mktemp)"
+    chmod 600 "$CURL_CONFIG"
+    if ! INSTALL_PROXY_TYPE="$INSTALL_PROXY_TYPE" \
+         INSTALL_PROXY_HOST="$INSTALL_PROXY_HOST" \
+         INSTALL_PROXY_PORT="$INSTALL_PROXY_PORT" \
+         INSTALL_PROXY_USER="$INSTALL_PROXY_USER" \
+         INSTALL_PROXY_PASS="$INSTALL_PROXY_PASS" \
+         python3 - "$CURL_CONFIG" <<'PY'
+import json
+import os
+import sys
+
+path = sys.argv[1]
+values = {key: os.environ[key] for key in (
+    "INSTALL_PROXY_TYPE", "INSTALL_PROXY_HOST", "INSTALL_PROXY_PORT",
+    "INSTALL_PROXY_USER", "INSTALL_PROXY_PASS"
+)}
+with open(path, "w", encoding="utf-8") as stream:
+    stream.write("proxy = " + json.dumps(
+        f'{values["INSTALL_PROXY_TYPE"]}://{values["INSTALL_PROXY_HOST"]}:{values["INSTALL_PROXY_PORT"]}'
+    ) + "\n")
+    stream.write("proxy-user = " + json.dumps(
+        values["INSTALL_PROXY_USER"] + ":" + values["INSTALL_PROXY_PASS"]
+    ) + "\n")
+PY
+    then
+        rm -f "$CURL_CONFIG"
+        CURL_CONFIG=""
+        die "Could not create the temporary Curl proxy configuration."
+    fi
+    say "Temporary installation proxy enabled"
 }
 
 # APT supports authenticated socks5h URIs. Build a private, temporary APT
@@ -186,9 +233,12 @@ APT_PROXY_CONFIG=""
 cleanup() {
     if [[ -n "$TMP" ]]; then rm -rf "$TMP"; fi
     if [[ -n "$APT_PROXY_CONFIG" ]]; then rm -f "$APT_PROXY_CONFIG"; fi
+    if [[ -n "$CURL_CONFIG" ]]; then rm -f "$CURL_CONFIG"; fi
 }
 trap cleanup EXIT
-trap 'printf "\nInstallation stopped at line %s (exit code %s). Fix the problem and run it again.\n" "$LINENO" "$?" >&2' ERR
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'printf "\\nInstallation stopped at line %s (exit code %s). Fix the problem and run it again.\\n" "$LINENO" "$?" >&2' ERR
 
 usage() {
     cat <<'EOF'
@@ -220,7 +270,7 @@ random_password() {
 wait_http() {   # url, seconds
     local i
     for ((i = 0; i < $2; i++)); do
-        if curl -fsS -o /dev/null --max-time 2 "$1" 2>/dev/null; then return 0; fi
+        if curl -q --noproxy '*' -fsS -o /dev/null --connect-timeout 2 --max-time 3 "$1" 2>/dev/null; then return 0; fi
         sleep 1
     done
     return 1
@@ -356,7 +406,6 @@ write_conf() {
     cat > "$ETC_DIR/install.conf" <<EOF
 REPO="$REPO"
 REF="$REF"
-CURL_CONFIG="$CURL_CONFIG"
 PANEL_PORT="$PANEL_PORT"
 PORTAL_PORT="$PORTAL_PORT"
 PANEL_HOST="$PANEL_HOST"
@@ -432,11 +481,8 @@ need_root() { if (( EUID != 0 )); then echo "Run as root:  sudo gasslight $*"; e
 if [[ "${REPO:-}" == "mahanamini/openvpn" ]]; then REPO="AlirezaSadeghi72/openvpn"; fi
 
 curl_with_config() {
-    if [[ -n "${CURL_CONFIG:-}" && -r "$CURL_CONFIG" ]]; then
-        curl --config "$CURL_CONFIG" "$@"
-    else
-        curl "$@"
-    fi
+    # Installation proxy is deliberately not persisted for later updates.
+    curl -q "$@"
 }
 
 server_addr() {
@@ -580,7 +626,7 @@ start_all() {
         die "The panel did not start (see the log above)."
     fi
     # The first request makes the panel create its admin account and the portal secret.
-    curl -fsS -o /dev/null --max-time 5 "http://127.0.0.1:$PANEL_PORT/" 2>/dev/null || true
+    curl -q --noproxy '*' -fsS -o /dev/null --connect-timeout 2 --max-time 5 "http://127.0.0.1:$PANEL_PORT/" 2>/dev/null || true
     wait_file "$PANEL_DIR/auth.json" 15       || die "The panel did not create its admin account."
     wait_file "$PANEL_DIR/portal.secret" 15   || die "The panel did not create the portal secret."
     if (( FIRST_RUN == 1 )); then
@@ -656,8 +702,8 @@ summary() {
 # =================================================================== main ====
 main() {
     parse_args "$@"
-    validate_curl_config
     check_system
+    setup_install_proxy
     setup_apt_proxy
     say "GassLight installer"
     ensure_packages
