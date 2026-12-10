@@ -19,7 +19,7 @@ set -Eeuo pipefail
 
 # =============================================================== settings ====
 # >>> Before publishing: put your own GitHub "user/repo" here <<<
-DEFAULT_REPO="mahanamini/openvpn"
+DEFAULT_REPO="AlirezaSadeghi72/openvpn"
 
 PANEL_DIR="${PANEL_DIR:-/opt/ovpn-panel}"            # panel code + all its data (users, usage, .ovpn files)
 PORTAL_DIR="${PORTAL_DIR:-/opt/gasslight-portal}"    # portal code
@@ -44,6 +44,11 @@ PANEL_HOST="0.0.0.0"
 if [[ -f "$ETC_DIR/install.conf" ]]; then
     # shellcheck disable=SC1091
     . "$ETC_DIR/install.conf"
+fi
+
+# Migrate installations created by the upstream default to this maintained fork.
+if [[ "${REPO:-}" == "mahanamini/openvpn" ]]; then
+    REPO="$DEFAULT_REPO"
 fi
 if [[ -n "$env_panel_port" ]];  then PANEL_PORT="$env_panel_port"; fi
 if [[ -n "$env_portal_port" ]]; then PORTAL_PORT="$env_portal_port"; fi
