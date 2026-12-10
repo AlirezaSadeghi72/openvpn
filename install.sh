@@ -2,8 +2,12 @@
 #
 # GassLight installer: OpenVPN core + user-management panel + user portal.
 #
-#   wget https://raw.githubusercontent.com/USERNAME/openvpn/main/install.sh -O install.sh
+#   wget https://raw.githubusercontent.com/AlirezaSadeghi72/openvpn/main/install.sh -O install.sh
+#   chmod 700 install.sh
+#   nano install.sh   # edit only the proxy values below
 #   sudo bash install.sh
+#
+# Keep this file private after entering proxy credentials (mode 700).
 #
 # Run it again whenever you want to update; your users and settings are kept.
 # Options:  --panel-port N   --portal-port N   --local-only   --repo user/repo   --ref branch-or-tag
@@ -238,7 +242,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-trap 'printf "\\nInstallation stopped at line %s (exit code %s). Fix the problem and run it again.\\n" "$LINENO" "$?" >&2' ERR
+trap 'printf "\nInstallation stopped at line %s (exit code %s). Fix the problem and run it again.\n" "$LINENO" "$?" >&2' ERR
 
 usage() {
     cat <<'EOF'
