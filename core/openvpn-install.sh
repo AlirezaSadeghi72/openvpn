@@ -220,7 +220,7 @@ if [[ "$os" = "debian" || "$os" = "ubuntu" ]]; then
 	install -d -m 755 /etc/apt/keyrings
 	key_tmp=$(mktemp)
 	trap 'rm -f "$key_tmp"' EXIT
-	if ! curl -fL --retry 3 --connect-timeout 20 \
+	if ! curl_with_config -fL --retry 3 --connect-timeout 20 \
 		"https://swupdate.openvpn.net/repos/repo-public.gpg" -o "$key_tmp"; then
 		echo "Could not download the official OpenVPN repository signing key."
 		echo "Check network access or configure a supported HTTPS proxy, then retry."
