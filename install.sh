@@ -27,6 +27,7 @@ ETC_DIR="${ETC_DIR:-/etc/gasslight}"                 # settings, shared secret
 BIN_DIR="${BIN_DIR:-/usr/local/bin}"                 # the "gasslight" command
 SYSTEMD_DIR="${SYSTEMD_DIR:-/etc/systemd/system}"
 OVPN_SERVER_DIR="${OVPN_SERVER_DIR:-/etc/openvpn/server}"
+CURL_CONFIG="${GASSLIGHT_CURL_CONFIG:-/root/.curlrc}"
 
 # Precedence: built-in defaults < previous install < environment < command-line flags
 env_panel_port="${PANEL_PORT:-}"
@@ -66,6 +67,23 @@ say()  { printf '%s==>%s %s\n' "$C_B" "$C_N" "$*"; }
 ok()   { printf '%s ok%s  %s\n' "$C_G" "$C_N" "$*"; }
 warn() { printf '%s !!%s  %s\n' "$C_Y" "$C_N" "$*" >&2; }
 die()  { printf '%s error:%s %s\n' "$C_R" "$C_N" "$*" >&2; exit 1; }
+
+curl_with_config() {
+    if [[ -n "$CURL_CONFIG" && -r "$CURL_CONFIG" ]]; then
+        curl --config "$CURL_CONFIG" "$@"
+    else
+        curl "$@"
+    fi
+}
+
+validate_curl_config() {
+    [[ -r "$CURL_CONFIG" ]] || return 0
+    local owner mode
+    owner=$(stat -c '%U' "$CURL_CONFIG")
+    mode=$(stat -c '%a' "$CURL_CONFIG")
+    [[ "$owner" == "root" ]] || die "Curl proxy config must be owned by root: $CURL_CONFIG"
+    (( (8#$mode & 077) == 0 )) || die "Curl proxy config must not be accessible by group/others. Run: chmod 600 $CURL_CONFIG"
+}
 
 TMP=""
 cleanup() { if [[ -n "$TMP" ]]; then rm -rf "$TMP"; fi; }
@@ -198,7 +216,7 @@ fetch_sources() {
     fi
     say "Downloading $REPO ($REF)"
     TMP="$(mktemp -d)"
-    if ! curl -fsSL --retry 3 "https://github.com/${REPO}/archive/${REF}.tar.gz" | tar -xz -C "$TMP" --strip-components=1; then
+    if ! curl_with_config -fsSL --retry 3 "https://github.com/${REPO}/archive/${REF}.tar.gz" | tar -xz -C "$TMP" --strip-components=1; then
         die "Could not download https://github.com/${REPO}/archive/${REF}.tar.gz (check the repository name, branch/tag and that the repo is public)."
     fi
     [[ -f "$TMP/panel/panel.py" && -f "$TMP/portal/portal.py" && -f "$TMP/core/openvpn-install.sh" ]] \
@@ -238,6 +256,7 @@ write_conf() {
     cat > "$ETC_DIR/install.conf" <<EOF
 REPO="$REPO"
 REF="$REF"
+CURL_CONFIG="$CURL_CONFIG"
 PANEL_PORT="$PANEL_PORT"
 PORTAL_PORT="$PORTAL_PORT"
 PANEL_HOST="$PANEL_HOST"
@@ -308,6 +327,14 @@ CONF="__ETC_DIR__/install.conf"
 . "$CONF"
 
 need_root() { if (( EUID != 0 )); then echo "Run as root:  sudo gasslight $*"; exit 1; fi; }
+
+curl_with_config() {
+    if [[ -n "${CURL_CONFIG:-}" && -r "$CURL_CONFIG" ]]; then
+        curl --config "$CURL_CONFIG" "$@"
+    else
+        curl "$@"
+    fi
+}
 
 server_addr() {
     local a=""
@@ -385,7 +412,7 @@ PY
     update)
         need_root update
         tmp="$(mktemp)"
-        curl -fsSL "https://raw.githubusercontent.com/$REPO/$REF/install.sh" -o "$tmp"
+        curl_with_config -fsSL --retry 3 "https://raw.githubusercontent.com/$REPO/$REF/install.sh" -o "$tmp"
         bash "$tmp"
         rm -f "$tmp"
         ;;
@@ -526,6 +553,7 @@ summary() {
 # =================================================================== main ====
 main() {
     parse_args "$@"
+    validate_curl_config
     check_system
     say "GassLight installer"
     ensure_packages
