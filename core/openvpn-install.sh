@@ -210,6 +210,9 @@ LimitNPROC=infinity" > /etc/systemd/system/openvpn-server@server.service.d/disab
 fi
 
 if [[ "$os" = "debian" || "$os" = "ubuntu" ]]; then
+	# Remove a stale repository entry from an interrupted previous run before
+	# refreshing APT; the verified key and pinned repository are recreated below.
+	rm -f /etc/apt/sources.list.d/openvpn-aptrepo.list
 	apt-get update
 	apt-get install -y --no-install-recommends ca-certificates curl gnupg
 	# Official OpenVPN 2.7 apt repository. Do not silently fall back to an older distro package.
