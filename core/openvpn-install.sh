@@ -4,7 +4,7 @@
 # Based on https://github.com/Nyr/openvpn-install (MIT License, Copyright (c) 2013 Nyr)
 #
 # - asks only ONE question: the public IP/hostname clients connect to (Enter = detected default)
-# - installs OpenVPN 2.7.9 from the official OpenVPN repositories
+# - installs the pinned OpenVPN 2.7.10 release from the official OpenVPN repositories
 # - does NOT create any client (create them later with easy-rsa / your panel)
 # - file layout is identical to the original script, so existing tooling keeps working
 
@@ -15,7 +15,7 @@ protocol="udp"                                  # default protocol (panel can ov
 port="1194"                                     # default port
 dns1="1.1.1.1"                                  # Cloudflare DNS
 dns2="1.0.0.1"
-OPENVPN_VERSION="${OPENVPN_VERSION:-2.7.9}"     # wanted OpenVPN version
+OPENVPN_VERSION="${OPENVPN_VERSION:-2.7.10}"     # wanted OpenVPN version
 # Optional: export PUBLIC_IP=x.x.x.x to change the default shown for the IP question
 
 set -eo pipefail
@@ -203,43 +203,51 @@ fi
 if [[ "$os" = "debian" || "$os" = "ubuntu" ]]; then
 	apt-get update
 	apt-get install -y --no-install-recommends ca-certificates curl gnupg
-	# Official OpenVPN 2.7 apt repository (distro repos ship older versions)
+	# Official OpenVPN 2.7 apt repository. Do not silently fall back to an older distro package.
 	codename=$(. /etc/os-release && echo "${VERSION_CODENAME:-}")
 	[[ -z "$codename" ]] && codename=$(lsb_release -cs 2>/dev/null || true)
-	mkdir -p /etc/apt/keyrings
-	curl -fsSL https://swupdate.openvpn.net/repos/repo-public.gpg | gpg --dearmor --yes -o /etc/apt/keyrings/openvpn-repo-public.gpg
+	[[ -n "$codename" ]] || { echo "Could not determine the distribution codename."; exit 1; }
+
+	install -d -m 755 /etc/apt/keyrings
+	key_tmp=$(mktemp)
+	trap 'rm -f "$key_tmp"' EXIT
+	if ! curl -fL --retry 3 --connect-timeout 20 \
+		"https://swupdate.openvpn.net/repos/repo-public.gpg" -o "$key_tmp"; then
+		echo "Could not download the official OpenVPN repository signing key."
+		echo "Check network access or configure a supported HTTPS proxy, then retry."
+		exit 1
+	fi
+	gpg --dearmor --yes -o /etc/apt/keyrings/openvpn-repo-public.gpg "$key_tmp"
+	rm -f "$key_tmp"
+	trap - EXIT
+
 	echo "deb [signed-by=/etc/apt/keyrings/openvpn-repo-public.gpg] https://build.openvpn.net/debian/openvpn/release/2.7 $codename main" > /etc/apt/sources.list.d/openvpn-aptrepo.list
 	if ! apt-get update; then
-		echo "WARNING: the official OpenVPN repository is not usable for '$codename'. Falling back to the distro package."
-		rm -f /etc/apt/sources.list.d/openvpn-aptrepo.list
-		apt-get update
+		echo "Could not update package indexes from the official OpenVPN repository."
+		echo "No fallback to the Ubuntu/Debian OpenVPN package will be attempted."
+		exit 1
 	fi
-	# Try the exact version first, then whatever is newest
 	if ! apt-get install -y --no-install-recommends "openvpn=${OPENVPN_VERSION}*" openssl ca-certificates $firewall; then
-		echo "WARNING: openvpn $OPENVPN_VERSION is not available in the repository yet. Installing the latest available version."
-		apt-get install -y --no-install-recommends openvpn openssl ca-certificates $firewall
+		echo "OpenVPN ${OPENVPN_VERSION} is not available from the configured official repository."
+		echo "The installer will stop rather than install a different version."
+		exit 1
 	fi
-elif [[ "$os" = "centos" ]]; then
+elif [[ "$os" == "centos" ]]; then
 	dnf install -y epel-release
 	dnf install -y 'dnf-command(copr)'
 	# Official OpenVPN 2.7 Copr repository (EPEL builds)
-	dnf copr enable -y @OpenVPN/openvpn-release-2.7 || echo "WARNING: could not enable the OpenVPN Copr repository."
-	if ! dnf install -y "openvpn-${OPENVPN_VERSION}" openssl ca-certificates tar $firewall; then
-		echo "WARNING: openvpn $OPENVPN_VERSION is not available in the repository yet. Installing the latest available version."
-		dnf install -y openvpn openssl ca-certificates tar $firewall
-	fi
+	dnf copr enable -y @OpenVPN/openvpn-release-2.7
+	dnf install -y "openvpn-${OPENVPN_VERSION}" openssl ca-certificates tar $firewall
 else
-	# Else, OS must be Fedora (Fedora repositories already carry the latest release)
-	if ! dnf install -y "openvpn-${OPENVPN_VERSION}" openssl ca-certificates tar $firewall; then
-		echo "WARNING: openvpn $OPENVPN_VERSION is not available in the repository yet. Installing the latest available version."
-		dnf install -y openvpn openssl ca-certificates tar $firewall
-	fi
+	# Fedora repositories must provide the requested pinned version.
+	dnf install -y "openvpn-${OPENVPN_VERSION}" openssl ca-certificates tar $firewall
 fi
 
-# Report the version that actually got installed
+# Verify the installed binary version before creating any PKI or server files.
 installed_version=$(openvpn --version 2>&1 | head -1 | awk '{print $2}' || true)
 if [[ "$installed_version" != "$OPENVPN_VERSION" ]]; then
-	echo "WARNING: installed OpenVPN version is $installed_version (wanted $OPENVPN_VERSION)."
+	echo "ERROR: installed OpenVPN version is $installed_version; required version is $OPENVPN_VERSION."
+	exit 1
 fi
 
 # If firewalld was just installed, enable it
@@ -253,8 +261,20 @@ fi
 
 # Get easy-rsa
 easy_rsa_url='https://github.com/OpenVPN/easy-rsa/releases/download/v3.2.7/EasyRSA-3.2.7.tgz'
+easy_rsa_archive=$(mktemp)
 mkdir -p /etc/openvpn/server/easy-rsa/
-{ wget -qO- "$easy_rsa_url" 2>/dev/null || curl -sL "$easy_rsa_url" ; } | tar xz -C /etc/openvpn/server/easy-rsa/ --strip-components 1
+if ! curl -fL --retry 3 --connect-timeout 20 "$easy_rsa_url" -o "$easy_rsa_archive"; then
+	echo "Could not download EasyRSA from its pinned upstream release."
+	echo "Check GitHub connectivity or configure a supported HTTPS proxy, then retry."
+	rm -f "$easy_rsa_archive"
+	exit 1
+fi
+if ! tar xzf "$easy_rsa_archive" -C /etc/openvpn/server/easy-rsa/ --strip-components 1; then
+	echo "The downloaded EasyRSA archive is invalid."
+	rm -f "$easy_rsa_archive"
+	exit 1
+fi
+rm -f "$easy_rsa_archive"
 chown -R root:root /etc/openvpn/server/easy-rsa/
 cd /etc/openvpn/server/easy-rsa/
 
