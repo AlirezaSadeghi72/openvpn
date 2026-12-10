@@ -235,7 +235,7 @@ install_core() {
     say "Installing the OpenVPN core. Answer the questions (Enter = default)."
     echo
     install -m 755 "$SRC/core/openvpn-install.sh" /root/openvpn-install.sh
-    ( cd /root && bash /root/openvpn-install.sh )
+    ( cd /root && GASSLIGHT_CURL_CONFIG="$CURL_CONFIG" bash /root/openvpn-install.sh )
     [[ -e "$OVPN_SERVER_DIR/server.conf" ]] || die "The OpenVPN core installation did not finish."
     ok "OpenVPN core installed"
 }
@@ -327,6 +327,9 @@ CONF="__ETC_DIR__/install.conf"
 . "$CONF"
 
 need_root() { if (( EUID != 0 )); then echo "Run as root:  sudo gasslight $*"; exit 1; fi; }
+
+# Migrate the repository saved by older upstream-based installations.
+if [[ "${REPO:-}" == "mahanamini/openvpn" ]]; then REPO="AlirezaSadeghi72/openvpn"; fi
 
 curl_with_config() {
     if [[ -n "${CURL_CONFIG:-}" && -r "$CURL_CONFIG" ]]; then
