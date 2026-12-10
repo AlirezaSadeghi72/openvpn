@@ -85,8 +85,108 @@ validate_curl_config() {
     (( (8#$mode & 077) == 0 )) || die "Curl proxy config must not be accessible by group/others. Run: chmod 600 $CURL_CONFIG"
 }
 
+# APT supports authenticated socks5h URIs. Build a private, temporary APT
+# config from the same curl config so proxy settings apply only to this
+# installer process tree and are removed on exit.
+setup_apt_proxy() {
+    [[ -r "$CURL_CONFIG" ]] || return 0
+    command -v python3 >/dev/null 2>&1 || die "Python 3 is required to read the Curl proxy config for APT."
+
+    APT_PROXY_CONFIG="$(mktemp)"
+    chmod 600 "$APT_PROXY_CONFIG"
+
+    if ! python3 - "$CURL_CONFIG" "$APT_PROXY_CONFIG" <<'PY'
+import shlex
+import sys
+from urllib.parse import quote, unquote, urlsplit
+
+source, destination = sys.argv[1], sys.argv[2]
+options = {}
+
+with open(source, "r", encoding="utf-8") as stream:
+    for line in stream:
+        try:
+            parts = shlex.split(line, comments=True, posix=True)
+        except ValueError as exc:
+            raise SystemExit(f"Invalid Curl config syntax: {exc}")
+        if not parts:
+            continue
+
+        key = parts[0].lstrip("-").lower().replace("_", "-")
+        if "=" in key:
+            key, value = key.split("=", 1)
+        else:
+            index = 1
+            if index < len(parts) and parts[index] == "=":
+                index += 1
+            if index >= len(parts):
+                continue
+            value = parts[index]
+        options[key] = value
+
+proxy = options.get("proxy")
+if not proxy:
+    raise SystemExit(0)
+
+parsed = urlsplit(proxy)
+scheme = parsed.scheme.lower()
+if scheme in ("socks5", "socks5h"):
+    scheme = "socks5h"
+elif scheme not in ("http", "https"):
+    raise SystemExit(f"Unsupported proxy scheme for APT: {parsed.scheme or '(missing)'}")
+
+host = parsed.hostname
+if not host:
+    raise SystemExit("The proxy URL in the Curl config has no hostname.")
+
+try:
+    port = parsed.port
+except ValueError as exc:
+    raise SystemExit(f"Invalid proxy port: {exc}")
+
+if port is None:
+    port = 1080 if scheme == "socks5h" else (443 if scheme == "https" else 80)
+
+username = unquote(parsed.username or "")
+password = unquote(parsed.password or "")
+proxy_user = options.get("proxy-user")
+if proxy_user is not None:
+    username, separator, password = proxy_user.partition(":")
+    if not separator:
+        password = ""
+
+auth = ""
+if username or password:
+    auth = quote(username, safe="") + ":" + quote(password, safe="") + "@"
+
+host_for_uri = f"[{host}]" if ":" in host else host
+uri = f"{scheme}://{auth}{host_for_uri}:{port}/"
+
+with open(destination, "w", encoding="utf-8") as stream:
+    stream.write(f'Acquire::http::Proxy "{uri}";\n')
+    stream.write(f'Acquire::https::Proxy "{uri}";\n')
+PY
+    then
+        rm -f "$APT_PROXY_CONFIG"
+        APT_PROXY_CONFIG=""
+        die "Could not create the temporary APT proxy configuration from $CURL_CONFIG."
+    fi
+
+    if [[ -s "$APT_PROXY_CONFIG" ]]; then
+        export APT_CONFIG="$APT_PROXY_CONFIG"
+        say "APT proxy enabled for this installer process only"
+    else
+        rm -f "$APT_PROXY_CONFIG"
+        APT_PROXY_CONFIG=""
+    fi
+}
+
 TMP=""
-cleanup() { if [[ -n "$TMP" ]]; then rm -rf "$TMP"; fi; }
+APT_PROXY_CONFIG=""
+cleanup() {
+    if [[ -n "$TMP" ]]; then rm -rf "$TMP"; fi
+    if [[ -n "$APT_PROXY_CONFIG" ]]; then rm -f "$APT_PROXY_CONFIG"; fi
+}
 trap cleanup EXIT
 trap 'printf "\nInstallation stopped at line %s (exit code %s). Fix the problem and run it again.\n" "$LINENO" "$?" >&2' ERR
 
@@ -558,6 +658,7 @@ main() {
     parse_args "$@"
     validate_curl_config
     check_system
+    setup_apt_proxy
     say "GassLight installer"
     ensure_packages
     fetch_sources
