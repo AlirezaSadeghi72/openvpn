@@ -226,11 +226,18 @@ if [[ "$os" = "debian" || "$os" = "ubuntu" ]]; then
 		echo "Check network access or configure a supported HTTPS proxy, then retry."
 		exit 1
 	fi
-	gpg --dearmor --yes -o /etc/apt/keyrings/openvpn-repo-public.gpg "$key_tmp"
+	# Verify the downloaded key identity before trusting it. Keep the official
+	# armored key as .asc; this is the format documented by OpenVPN for APT.
+	key_fingerprint=$(gpg --show-keys --with-colons "$key_tmp" | awk -F: '$1 == "fpr" { print $10; exit }')
+	if [[ "$key_fingerprint" != "30EBF4E73CCE63EEE124DD278E6DA8B4E158C569" ]]; then
+		echo "The downloaded OpenVPN repository key has an unexpected fingerprint."
+		exit 1
+	fi
+	install -m 644 "$key_tmp" /etc/apt/keyrings/openvpn-repo-public.asc
 	rm -f "$key_tmp"
 	trap - EXIT
 
-	echo "deb [signed-by=/etc/apt/keyrings/openvpn-repo-public.gpg] https://build.openvpn.net/debian/openvpn/release/2.7 $codename main" > /etc/apt/sources.list.d/openvpn-aptrepo.list
+	echo "deb [signed-by=/etc/apt/keyrings/openvpn-repo-public.asc] https://build.openvpn.net/debian/openvpn/release/2.7 $codename main" > /etc/apt/sources.list.d/openvpn-aptrepo.list
 	if ! apt-get update; then
 		echo "Could not update package indexes from the official OpenVPN repository."
 		echo "No fallback to the Ubuntu/Debian OpenVPN package will be attempted."
