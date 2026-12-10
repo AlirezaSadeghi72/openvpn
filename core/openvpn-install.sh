@@ -21,12 +21,13 @@ OPENVPN_VERSION="${OPENVPN_VERSION:-2.7.10}"     # wanted OpenVPN version
 set -eo pipefail
 export DEBIAN_FRONTEND=noninteractive
 
-CURL_CONFIG="${GASSLIGHT_CURL_CONFIG:-/root/.curlrc}"
+CURL_CONFIG="${GASSLIGHT_CURL_CONFIG:-}"
 curl_with_config() {
+    # Ignore global curlrc; use only the install.sh temporary config.
     if [[ -n "$CURL_CONFIG" && -r "$CURL_CONFIG" ]]; then
-        curl --config "$CURL_CONFIG" "$@"
+        curl -q --config "$CURL_CONFIG" "$@"
     else
-        curl "$@"
+        curl -q "$@"
     fi
 }
 
