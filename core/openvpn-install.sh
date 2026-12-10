@@ -21,6 +21,15 @@ OPENVPN_VERSION="${OPENVPN_VERSION:-2.7.10}"     # wanted OpenVPN version
 set -eo pipefail
 export DEBIAN_FRONTEND=noninteractive
 
+CURL_CONFIG="${GASSLIGHT_CURL_CONFIG:-/root/.curlrc}"
+curl_with_config() {
+    if [[ -n "$CURL_CONFIG" && -r "$CURL_CONFIG" ]]; then
+        curl --config "$CURL_CONFIG" "$@"
+    else
+        curl "$@"
+    fi
+}
+
 # Detect Debian users running the script with "sh" instead of bash
 if readlink /proc/$$/exe | grep -q "dash"; then
 	echo 'This installer needs to be run with "bash", not "sh".'
@@ -122,7 +131,7 @@ if [[ -z "$default_ip" ]]; then
 	if echo "$ip" | grep -qE '^(10\.|172\.1[6789]\.|172\.2[0-9]\.|172\.3[01]\.|192\.168)'; then
 		# Private IP => behind NAT. Get public IP and sanitize with grep (try several services)
 		for url in "http://ip1.dynupdate.no-ip.com/" "https://api.ipify.org" "https://ipv4.icanhazip.com"; do
-			default_ip=$( { wget -T 10 -t 1 -4qO- "$url" 2>/dev/null || curl -m 10 -4Ls "$url" 2>/dev/null; } | grep -m 1 -oE '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' || true)
+			default_ip=$( curl_with_config -m 10 -4fsSL "$url" 2>/dev/null | grep -m 1 -oE '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' || true)
 			if [[ -n "$default_ip" ]]; then
 				break
 			fi
@@ -263,7 +272,7 @@ fi
 easy_rsa_url='https://github.com/OpenVPN/easy-rsa/releases/download/v3.2.7/EasyRSA-3.2.7.tgz'
 easy_rsa_archive=$(mktemp)
 mkdir -p /etc/openvpn/server/easy-rsa/
-if ! curl -fL --retry 3 --connect-timeout 20 "$easy_rsa_url" -o "$easy_rsa_archive"; then
+if ! curl_with_config -fL --retry 3 --connect-timeout 20 "$easy_rsa_url" -o "$easy_rsa_archive"; then
 	echo "Could not download EasyRSA from its pinned upstream release."
 	echo "Check GitHub connectivity or configure a supported HTTPS proxy, then retry."
 	rm -f "$easy_rsa_archive"
